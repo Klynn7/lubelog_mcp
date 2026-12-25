@@ -6,6 +6,11 @@ on:
   schedule:
     - cron: "41 14 * * 1"   # Mondays, 14:41 UTC
   workflow_dispatch:
+    inputs:
+      test:
+        description: "Open a test issue to check that reporting works"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -23,6 +28,16 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Open a test issue
+        if: inputs.test
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSIGNEE: ${{ github.repository_owner }}
+        run: >-
+          gh issue create --repo "$GITHUB_REPOSITORY" --assignee "$ASSIGNEE"
+          --title "Test: upstream check can open issues"
+          --body "Test, safe to close. The weekly upstream check reports new commits this way."
 
       - name: Compare with upstream
         env:
