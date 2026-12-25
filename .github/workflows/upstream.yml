@@ -1,0 +1,32 @@
+name: Check upstream
+
+# Weekly check for upstream commits this fork doesn't have. Opens an issue; never merges.
+# Issues must be enabled on the repo (Settings > General > Features); forks have them off by default.
+on:
+  schedule:
+    - cron: "41 14 * * 1"   # Mondays, 14:41 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: upstream-check
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Compare with upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM: hargata/lubelog_mcp
+          ASSIGNEE: ${{ github.repository_owner }}
+        run: .github/scripts/check-upstream.sh
