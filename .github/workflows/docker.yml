@@ -1,97 +1,59 @@
 name: Build and Push Image to GHCR
 
 on:
-  push:
-    branches: ["main"]
-  release:
-    types: ["published"]
-  pull_request:
-    paths: ["Dockerfile", ".dockerignore", "LubeLogMCP/**", "LubeLogMCP.sln", ".github/workflows/docker.yml", ".github/scripts/check-base-image.py"]
-  workflow_dispatch:
-  # Poll for a new runtime base image. Microsoft republishes the floating tag on .NET servicing releases, the
-  # monthly rebuild (typically the second Tuesday) and critical CVE fixes; MCR has no webhooks, so we poll and
-  # only rebuild when the tag's digest differs from the one the published :edge image was built from.
   schedule:
-    - cron: "23 */6 * * *"   # every 6 hours
-
-permissions:
-  contents: read
-  packages: write
+    - cron: "17 9 * * 1" # Mondays 09:17 UTC (02:17 Mountain)
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build and publish even if nothing changed
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths: &paths
+      - "LubeLogMCP/**"
+      - "LubeLogMCP.sln"
+      - "Dockerfile"
+      - ".dockerignore"
+      - ".github/workflows/docker.yml"
+      - ".github/scripts/update_changelog.py"
+  pull_request:
+    paths: *paths
 
 concurrency:
   group: docker-${{ github.ref }}
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 env:
-  RUNTIME_IMAGE: mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled
   IMAGE: ghcr.io/klynn7/lubelogger_mcp
+  MANIFEST: build-manifest.txt
+  SOURCES: LubeLogMCP LubeLogMCP.sln Dockerfile .dockerignore
 
 jobs:
-  base-image:
+  # Build a probe image with the newest base image and packages, check that it works, and record exactly
+  # what's inside it. If that differs from the last published build, a new version is cut.
+  # Pull requests stop after this job.
+  check:
     runs-on: ubuntu-latest
     outputs:
-      digest: ${{ steps.check.outputs.digest }}
-      changed: ${{ steps.check.outputs.changed }}
+      publish: ${{ steps.decide.outputs.publish }}
+      version: ${{ steps.decide.outputs.version }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Compare runtime base digest with the published image
-        id: check
-        env:
-          BASE_IMAGE: ${{ env.RUNTIME_IMAGE }}
-          PUBLISHED_IMAGE: ${{ env.IMAGE }}:edge
-        run: python3 .github/scripts/check-base-image.py
-
-  docker:
-    needs: base-image
-    # Scheduled runs build only when the base image moved; every other trigger always builds.
-    if: github.event_name != 'schedule' || needs.base-image.outputs.changed == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Login to GitHub Container Registry
-        if: github.event_name != 'pull_request'
-        uses: docker/login-action@v4
+      - uses: actions/checkout@v7
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 0 # full history, to number releases within a day
 
-      - name: Docker Metadata
-        id: meta
-        uses: docker/metadata-action@v6
-        with:
-          images: |
-            ${{ env.IMAGE }}
-          tags: |
-            type=edge,branch=main
-            type=ref,event=tag
-            type=raw,value=latest,enable=${{ github.event_name == 'release' }}
-          labels: |
-            org.opencontainers.image.base.name=${{ env.RUNTIME_IMAGE }}
-            org.opencontainers.image.base.digest=${{ needs.base-image.outputs.digest }}
+      - name: Build probe image
+        run: docker build --pull --no-cache -t probe .
 
-      # Start the image and check it serves requests before anything is pushed. Builds that only compile
-      # can't catch start-up failures (e.g. a wrong entrypoint).
-      - name: Build smoke-test image (linux/amd64)
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          platforms: linux/amd64
-          load: true
-          tags: lubelogger-mcp:smoke
-          build-args: |
-            RUNTIME_IMAGE=${{ env.RUNTIME_IMAGE }}@${{ needs.base-image.outputs.digest }}
-
+      # Builds that only compile can't catch start-up failures (e.g. a wrong entrypoint).
       - name: Smoke test
         run: |
-          docker run -d --name smoke -p 8080:8080 lubelogger-mcp:smoke
+          docker run -d --name smoke -p 8080:8080 probe
           ok=""
           for i in $(seq 1 30); do
             if health=$(curl -fsS http://localhost:8080/); then ok=1; break; fi
@@ -107,16 +69,129 @@ jobs:
           echo "$tools" | grep -q '"get_vehicles"' || { echo "::error::tools/list did not return the MCP tools"; exit 1; }
           echo "smoke test passed"
 
-      - name: Build and push
-        uses: docker/build-push-action@v7
+      # The chiseled image has no shell or dpkg, so read the files from outside.
+      - name: Write manifest
+        run: |
+          root=$(mktemp -d)
+          id=$(docker create probe)
+          docker export "$id" | tar -x -C "$root" --no-same-owner --no-same-permissions
+          docker rm "$id" >/dev/null
+          src_hash=$(git ls-files -z -- $SOURCES | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
+          {
+            for d in "$root"/usr/share/dotnet/shared/*/*/; do
+              echo "$(basename "$(dirname "$d")") $(basename "$d")"
+            done
+            jq -r '.libraries | to_entries[] | select(.value.type == "package") | .key | sub("/"; " ")' "$root/App/LubeLogMCP.deps.json"
+            zstd -dc "$root/var/lib/chisel/manifest.wall" | jq -r 'select(.kind == "package") | "\(.name) \(.version)"'
+          } | LC_ALL=C sort -u > packages.txt
+          for want in Microsoft.AspNetCore.App ModelContextProtocol.AspNetCore libc6; do
+            grep -q "^$want " packages.txt || { echo "::error::$want is missing from the manifest"; exit 1; }
+          done
+          { echo "# source-sha256 $src_hash"; cat packages.txt; } > new-manifest.txt
+
+      - name: Decide whether to publish
+        id: decide
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          if [ -f "$MANIFEST" ]; then
+            diff -u "$MANIFEST" new-manifest.txt > manifest.diff || true
+          else
+            { echo "(no previous manifest)"; cat new-manifest.txt; } > manifest.diff
+          fi
+
+          publish=false
+          if [ "$GITHUB_REF" = refs/heads/main ] && { [ -s manifest.diff ] || [ "$FORCE" = true ]; }; then
+            publish=true
+          fi
+          # YYYY.MM.DD.N, where N counts releases made on that (UTC) day.
+          # The concurrency group serializes runs, so N can't collide.
+          today=$(date -u +%Y.%m.%d)
+          last=$(git log --format=%s | sed -n "s/^release ${today//./\\.}\.\([0-9]\+\)$/\1/p" | sort -n | tail -1)
+          version="${today}.$(( ${last:-0} + 1 ))"
+
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          {
+            echo "### lubelogger_mcp: publish=$publish, version=$version"
+            echo '```diff'
+            cat manifest.diff
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: manifest
+          path: new-manifest.txt
+
+  build:
+    needs: check
+    if: needs.check.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64
+          push: true
           pull: true
-          # Build from the exact digest the base-image job saw, so the label matches what's inside.
-          build-args: |
-            RUNTIME_IMAGE=${{ env.RUNTIME_IMAGE }}@${{ needs.base-image.outputs.digest }}
-          # Pull requests only check that the image builds; nothing is pushed.
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          no-cache: true
+          tags: |
+            ${{ env.IMAGE }}:${{ needs.check.outputs.version }}
+            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:edge
+          labels: |
+            org.opencontainers.image.version=${{ needs.check.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+
+  # Only after the image is pushed are the manifest and changelog updated.
+  # Pushes made with the workflow token don't trigger workflows, so this doesn't loop.
+  publish:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # full history, to collect commits since the last release
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: manifest
+
+      - name: Update changelog
+        run: |
+          last=$(git log -1 --format=%H --grep='^release [0-9]' || true)
+          git log "${last:+$last..}HEAD" --no-merges --format=%s -- $SOURCES > commits.txt
+          python3 .github/scripts/update_changelog.py CHANGELOG.md "$MANIFEST" new-manifest.txt "$VERSION" commits.txt
+          {
+            echo "### Changelog entry"
+            awk '/^## /{n++} n==1' CHANGELOG.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Record the release
+        run: |
+          mv new-manifest.txt "$MANIFEST"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$MANIFEST" CHANGELOG.md
+          git commit -m "release ${VERSION}"
+          git pull --rebase
+          git push

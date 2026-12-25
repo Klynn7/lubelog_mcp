@@ -37,6 +37,17 @@ user. Clients must always send their own key.
 | `LUBELOG_INSTANCE` | Base URL of the LubeLogger instance (required). |
 | `LUBELOG_ENABLE_DELETE` | Set to `true` to register the delete tools. Off by default; without it they don't appear in `tools/list`. LubeLogger still requires a Manager API key (Delete permission) for these. |
 
+### Image updates
+
+`.github/workflows/docker.yml` runs weekly and when the source changes. It builds a probe image with the newest .NET 10
+base image and ModelContextProtocol 2.x, checks that it starts and lists its tools, and compares what's inside with
+`build-manifest.txt`. If anything changed, it publishes `ghcr.io/klynn7/lubelogger_mcp` as `YYYY.MM.DD.N`, `latest` and
+`edge`, then records the release in `build-manifest.txt` and `CHANGELOG.md`.
+
+Run the workflow manually with **force** to publish without changes. For hand-written release notes, add an
+`## Unreleased` section at the top of the changelog; otherwise commit subjects since the last release are used.
+New major versions of .NET or ModelContextProtocol need a change to the Dockerfile or project file.
+
 ## Tools
 
 **Status and vehicles:** `get_lube_logger_mcp_status`, `get_vehicles`, `get_vehicle_is_electric`, `get_vehicle_info`

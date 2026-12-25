@@ -10,7 +10,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.4.0" />
+    <!-- Floating: each image build takes the newest 2.x. build-manifest.txt records what the last release got. -->
+    <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.*" />
   </ItemGroup>
 
 </Project>
