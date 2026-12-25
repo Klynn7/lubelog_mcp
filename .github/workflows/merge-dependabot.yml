@@ -1,0 +1,30 @@
+name: Merge Dependabot updates
+
+# Merges NuGet minor/patch PRs that passed their checks. Major versions stay open for review, and so do
+# GitHub Actions updates: the workflow token isn't allowed to change workflow files.
+on:
+  schedule:
+    - cron: "17 13 * * *"   # daily, 13:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write   # read check results, start the image build
+
+concurrency:
+  group: merge-dependabot
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Merge updates that passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/merge-dependabot.sh
