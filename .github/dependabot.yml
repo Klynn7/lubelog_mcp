@@ -1,19 +1,10 @@
-# Opens PRs for dependency updates; the Build (and Docker, where relevant) checks run on each.
-# The runtime base image is not listed: docker.yml polls its tag and rebuilds when the digest changes.
+# NuGet and the .NET base image aren't listed: every build takes the newest ones (see docker.yml).
 version: 2
 updates:
-  - package-ecosystem: "nuget"
-    directory: "/"
-    schedule:
-      interval: "weekly"
-    groups:
-      nuget:
-        patterns: ["*"]
-
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "weekly"
+      interval: "monthly"
     groups:
       actions:
         patterns: ["*"]
