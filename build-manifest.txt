@@ -1,0 +1,25 @@
+# source-sha256 7c64c6dee2e412ebe4cd4e9d2781d41881a05c25436951b1d573e1b0b6c264b4
+Microsoft.AspNetCore.App 10.0.16
+Microsoft.Extensions.AI.Abstractions 11.1.0
+Microsoft.Extensions.Caching.Abstractions 11.0.1
+Microsoft.Extensions.Configuration.Abstractions 11.0.1
+Microsoft.Extensions.DependencyInjection.Abstractions 11.0.1
+Microsoft.Extensions.Diagnostics.Abstractions 11.0.1
+Microsoft.Extensions.FileProviders.Abstractions 11.0.1
+Microsoft.Extensions.Hosting.Abstractions 11.0.1
+Microsoft.Extensions.Logging.Abstractions 11.0.1
+Microsoft.Extensions.Options 11.0.1
+Microsoft.Extensions.Primitives 11.0.1
+Microsoft.NETCore.App 10.0.16
+ModelContextProtocol 2.5.0
+ModelContextProtocol.AspNetCore 2.5.0
+ModelContextProtocol.Core 2.5.0
+System.Diagnostics.DiagnosticSource 11.0.1
+base-files 13ubuntu10.5
+ca-certificates 20261130ubuntu0.24.04.1
+gcc-14-base 14.2.0-4ubuntu2~24.04.2
+libc6 2.39-0ubuntu8.13
+libgcc-s1 14.2.0-4ubuntu2~24.04.2
+libssl3t64 3.0.13-0ubuntu3.18
+libstdc++6 14.2.0-4ubuntu2~24.04.2
+openssl 3.0.13-0ubuntu3.18
